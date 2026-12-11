@@ -28,6 +28,7 @@ from typing import Any
 
 SNAPSHOT_PATH = Path.home() / ".gemini" / "antigravity-cli" / "statusline-latest.json"
 PLAN_HISTORY_PATH = Path.home() / ".gemini" / "antigravity-cli" / "plan-history.jsonl"
+SAFE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
 def fg_hex(hex_color: str) -> str:
@@ -88,6 +89,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "reset_label": "reset:",
         "cache_none": "n/a",
         "cache_hit_label": "cache hit:",
+        "last_reply": "last reply {ts} ({age})",
         "no_snapshot": (
             "No usage snapshot captured yet ({path}).\n"
             "Start `agy` once to trigger a statusLine update, or run with `--demo` to preview.\n"
@@ -112,6 +114,7 @@ MESSAGES: dict[str, dict[str, str]] = {
         "reset_label": "重置:",
         "cache_none": "暂无",
         "cache_hit_label": "缓存命中:",
+        "last_reply": "上次回复 {ts} ({age})",
         "no_snapshot": (
             "尚未捕获到用量快照 ({path})。\n"
             "请先启动一次 `agy` 触发 statusLine 更新，或加 `--demo` 预览效果。\n"
@@ -255,6 +258,92 @@ def fmt_pct_compact(frac: float) -> str:
     if 0 < pct < 10:
         return f"{pct:.1f}%"
     return f"{pct:.0f}%"
+
+
+def resolve_transcript_path(data: dict[str, Any]) -> Path | None:
+    raw_tp = data.get("transcript_path")
+    if isinstance(raw_tp, str) and raw_tp:
+        tp = Path(raw_tp)
+        if tp.is_file():
+            return tp
+    # agy may report ~/.gemini/antigravity/brain/... while CLI stores under antigravity-cli/brain/...
+    brain_dir = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+    for key in ("conversation_id", "session_id"):
+        cid = data.get(key)
+        if isinstance(cid, str) and SAFE_ID_RE.fullmatch(cid):
+            candidate = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def last_reply_timestamp(data: dict[str, Any]) -> float | None:
+    """Return epoch seconds when the latest model turn finished (best-effort, O(1) tail read)."""
+    tp = resolve_transcript_path(data)
+    if tp is None:
+        return None
+    try:
+        st = tp.stat()
+        size = st.st_size
+        mtime = st.st_mtime
+    except OSError:
+        return None
+    if size <= 0:
+        return None
+
+    for tail_bytes in (65_536, 524_288):
+        start = max(0, size - tail_bytes)
+        try:
+            with tp.open("rb") as f:
+                if start:
+                    f.seek(start)
+                chunk = f.read(size - start)
+        except OSError:
+            return None
+        lines = chunk.decode("utf-8", errors="replace").splitlines()
+        if start and lines:
+            lines = lines[1:]
+        rows: list[dict[str, Any]] = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(obj, dict):
+                rows.append(obj)
+
+        for i in range(len(rows) - 1, -1, -1):
+            if rows[i].get("type") != "PLANNER_RESPONSE":
+                continue
+            created_dt = parse_iso_utc(rows[i].get("created_at"))
+            created_ts = created_dt.timestamp() if created_dt is not None else None
+            if i == len(rows) - 1:
+                if created_ts is not None and 0 <= (mtime - created_ts) <= 3600:
+                    return mtime
+                return created_ts if created_ts is not None else mtime
+            nxt = rows[i + 1]
+            if nxt.get("type") == "GENERIC":
+                next_dt = parse_iso_utc(nxt.get("created_at"))
+                if next_dt is not None:
+                    next_ts = next_dt.timestamp()
+                    if created_ts is None or 0 <= (next_ts - created_ts) <= 3600:
+                        return next_ts
+            return created_ts
+        if start == 0:
+            break
+    return None
+
+
+def fmt_reply_time(ts: float | None) -> str:
+    if ts is None:
+        return ""
+    local_dt = dt.datetime.fromtimestamp(ts).astimezone()
+    now_local = dt.datetime.now().astimezone()
+    if local_dt.date() == now_local.date():
+        return local_dt.strftime("%H:%M")
+    return local_dt.strftime("%m-%d %H:%M")
 
 
 def extract_context_metrics(ctx: dict[str, Any]) -> dict[str, Any]:
@@ -408,15 +497,17 @@ def render_hud(data: dict[str, Any], *, live: bool = False) -> str:
     )
 
     hit = ctx_m["cache_hit_pct"]
+    last_ts = last_reply_timestamp(data)
+    last_str = fmt_reply_time(last_ts)
+    time_part = f" {C_MUTED}({last_str}){RESET}" if last_str else ""
     if hit is not None:
-        hit_detail = f" {C_MUTED}({fmt_tokens(ctx_m['cache_read'])}){RESET}" if ctx_m["cache_read"] > 0 else ""
-        cache_part = f"{C_MUTED}Cache{RESET} {cache_color(hit)}{hit:.0f}%{RESET}{hit_detail}"
+        cache_part = f"{C_MUTED}Cache{RESET} {cache_color(hit)}{hit:.0f}%{RESET}{time_part}"
     else:
-        cache_part = f"{C_MUTED}Cache --{RESET}"
+        cache_part = f"{C_MUTED}Cache --{RESET}{time_part}"
 
     tok_part = (
-        f"{C_MUTED}Tokens in{RESET} {C_VALUE}{fmt_tokens(ctx_m['total_in'])}{RESET}"
-        f" {C_MUTED}/ out{RESET} {C_VALUE}{fmt_tokens(ctx_m['total_out'])}{RESET}"
+        f"{C_MUTED}↑{RESET}{C_VALUE}{fmt_tokens(ctx_m['total_in'])}{RESET}"
+        f" {C_MUTED}↓{RESET}{C_VALUE}{fmt_tokens(ctx_m['total_out'])}{RESET}"
     )
     line1 = f"{ctx_left}{sep}{cache_part}{dot}{tok_part}"
 
@@ -505,18 +596,26 @@ def render_card(data: dict[str, Any], mtime: float, *, lang: str = "en") -> str:
     used_tok = fmt_tokens(ctx_m["used_tokens"])
     max_tok = fmt_ctx_max(ctx_m["window_size"])
     hit = ctx_m["cache_hit_pct"]
+    last_ts = last_reply_timestamp(data)
     if hit is not None:
         cache_str = f"{cache_color(hit)}{hit:.1f}%{RESET} {C_MUTED}(hit {fmt_tokens(ctx_m['cache_read'])}){RESET}"
     else:
         cache_str = f"{C_MUTED}{msg['cache_none']}{RESET}"
+
+    reply_suffix = ""
+    if last_ts is not None:
+        reply_age = max(0, int(time.time() - last_ts))
+        reply_age_str = msg["just_now"] if reply_age < 5 else msg["ago"].format(dur=fmt_duration(reply_age))
+        reply_label = msg["last_reply"].format(ts=fmt_reply_time(last_ts), age=reply_age_str)
+        reply_suffix = f" {C_MUTED}· {reply_label}{RESET}"
 
     lines.append(
         f"  {C_MUTED}Context  {RESET}  {c_bar}  {c_color}{ctx_m['used_pct']:5.1f}%{RESET}  "
         f"{C_MUTED}({used_tok}/{max_tok}) · {msg['cache_hit_label']}{RESET} {cache_str}"
     )
     lines.append(
-        f"  {C_MUTED}Tokens   {RESET}  {C_MUTED}in{RESET} {C_VALUE}{fmt_tokens(ctx_m['total_in'])}{RESET}"
-        f" {C_MUTED}/ out{RESET} {C_VALUE}{fmt_tokens(ctx_m['total_out'])}{RESET}"
+        f"  {C_MUTED}Tokens   {RESET}  {C_MUTED}↑{RESET}{C_VALUE}{fmt_tokens(ctx_m['total_in'])}{RESET}"
+        f" {C_MUTED}↓{RESET}{C_VALUE}{fmt_tokens(ctx_m['total_out'])}{RESET}{reply_suffix}"
     )
     return "\n".join(lines)
 

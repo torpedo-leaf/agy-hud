@@ -2,6 +2,12 @@
 
 All notable changes to `agy-hud` are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- `statusline.py`: show the last model reply timestamp (`HH:MM`, or `MM-DD HH:MM` across days) next to `Cache` in the 3-line HUD and in the `agy-quota` summary card (O(1) tail read of `transcript.jsonl`, with `conversation_id` fallback when `transcript_path` points to a non-existent directory).
+- `statusline.py`: compact Line 1 token totals (`↑in ↓out`) so all three HUD lines stay balanced in width.
+
 ## [0.2.0] - 2026-12-02
 
 ### Added

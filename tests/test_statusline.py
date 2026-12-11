@@ -82,6 +82,65 @@ class StatuslineTests(unittest.TestCase):
         self.assertEqual(m_incl["used_tokens"], 300_000)
         self.assertAlmostEqual(m_incl["cache_hit_pct"], 80.0, places=3)
 
+    def test_compact_line1_and_last_reply_timestamp(self) -> None:
+        import datetime as dt
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            cid = "test-conv-1234"
+            tp = home / ".gemini" / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+            tp.parent.mkdir(parents=True)
+
+            # 1) Same-day completed PLANNER_RESPONSE at tail -> uses mtime within sanity window
+            now_utc = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+            created_utc = now_utc - dt.timedelta(seconds=40)
+            finish_ts = (now_utc - dt.timedelta(seconds=5)).timestamp()
+            tp.write_text(
+                json.dumps({"type": "USER_INPUT", "created_at": created_utc.isoformat().replace("+00:00", "Z")}) + "\n"
+                + json.dumps({"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": created_utc.isoformat().replace("+00:00", "Z")}) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(tp, (finish_ts, finish_ts))
+
+            data = statusline.build_demo_snapshot()
+            data["conversation_id"] = cid
+            data["transcript_path"] = str(home / ".gemini" / "antigravity" / "nonexistent.jsonl")
+
+            with mock.patch.object(Path, "home", return_value=home):
+                hud = statusline.strip_ansi(statusline.render_hud(data))
+                line1 = hud.splitlines()[0]
+                expected_hm = dt.datetime.fromtimestamp(finish_ts).astimezone().strftime("%H:%M")
+                self.assertIn(f"Cache 77% ({expected_hm}) · ↑1.8M ↓42.6k", line1)
+                self.assertNotIn("（", line1)
+                self.assertNotIn("）", line1)
+
+                card_en = statusline.strip_ansi(statusline.render_card(data, finish_ts, lang="en"))
+                card_zh = statusline.strip_ansi(statusline.render_card(data, finish_ts, lang="zh"))
+                self.assertIn(f"last reply {expected_hm}", card_en)
+                self.assertIn(f"上次回复 {expected_hm}", card_zh)
+
+            # 2) Cross-day transcript -> shows MM-DD HH:MM
+            old_created = dt.datetime(2025, 1, 15, 10, 0, 0, tzinfo=dt.timezone.utc)
+            old_finish = (old_created + dt.timedelta(seconds=30)).timestamp()
+            tp.write_text(
+                json.dumps({"type": "PLANNER_RESPONSE", "status": "DONE", "created_at": old_created.isoformat().replace("+00:00", "Z")}) + "\n",
+                encoding="utf-8",
+            )
+            os.utime(tp, (old_finish, old_finish))
+            with mock.patch.object(Path, "home", return_value=home):
+                hud_old = statusline.strip_ansi(statusline.render_hud(data))
+                expected_md_hm = dt.datetime.fromtimestamp(old_finish).astimezone().strftime("%m-%d %H:%M")
+                self.assertIn(f"Cache 77% ({expected_md_hm})", hud_old)
+
+            # 3) Path traversal rejected & missing transcript gracefully omitted
+            with mock.patch.object(Path, "home", return_value=home):
+                self.assertIsNone(statusline.resolve_transcript_path({"conversation_id": "../../etc/passwd"}))
+                no_tr = statusline.build_demo_snapshot()
+                no_tr["conversation_id"] = "missing-conv"
+                hud_missing = statusline.strip_ansi(statusline.render_hud(no_tr))
+                self.assertIn("Cache 77% · ↑1.8M ↓42.6k", hud_missing.splitlines()[0])
+
     def test_cli_demo_does_not_create_snapshot(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = {**os.environ, "HOME": tmp, "USERPROFILE": tmp}
