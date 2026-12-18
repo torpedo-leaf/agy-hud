@@ -155,6 +155,7 @@ Rates in USD per 1M tokens (checked 2026-12-02):
 | --- | --- | ---: | ---: | ---: | --- |
 | Gemini | `gemini-4-carbon` / `argon` | `$4.00` | `$0.20` (5%) | `$20.00` | Flat |
 | Gemini | `gemini-4-neon` | `$3.00` | `$0.15` (5%) | `$15.00` | Flat |
+| Gemini | `gemini-helium` | `$1.50` | `$0.075` (5%) | `$7.50` | Flat |
 | Gemini | `gemini-4-hydrogen` | `$1.50` | `$0.075` (5%) | `$7.50` | Flat |
 | Gemini | `gemini-3.8-flash` | `$0.75` | `$0.075` (10%) | `$3.75` | Flat (promo) |
 | Gemini | `gemini-3.5-flash-lite` | `$0.30` | `$0.03` (10%) | `$2.50` | Flat |

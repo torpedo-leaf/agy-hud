@@ -93,6 +93,13 @@ BUILTIN_PRICING: dict[str, dict[str, Any]] = {
         "source": "official",
         "note": "ai.google.dev paid tier",
     },
+    "gemini-helium": {
+        "input": 1.50,
+        "cache_read": 0.075,
+        "output": 7.50,
+        "source": "official",
+        "note": "ai.google.dev paid tier (flat 1M, 5% implicit caching)",
+    },
     "gemini-4-hydrogen": {
         "input": 1.50,
         "cache_read": 0.075,

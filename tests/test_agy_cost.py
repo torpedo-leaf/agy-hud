@@ -16,6 +16,11 @@ import agy_cost  # noqa: E402
 class AgyCostTests(unittest.TestCase):
     def test_split_model_and_effort(self) -> None:
         self.assertEqual(agy_cost.split_model_and_effort("gemini-4-neon-high"), ("gemini-4-neon", "high"))
+        self.assertEqual(agy_cost.split_model_and_effort("gemini-helium-high"), ("gemini-helium", "high"))
+        self.assertEqual(
+            agy_cost.split_model_and_effort("gemini-helium-tiered-xhigh"),
+            ("gemini-helium", "tiered-xhigh"),
+        )
         self.assertEqual(
             agy_cost.split_model_and_effort("gemini-4-hydrogen-tiered-xhigh"),
             ("gemini-4-hydrogen", "tiered-xhigh"),
@@ -36,6 +41,12 @@ class AgyCostTests(unittest.TestCase):
         p_neon = agy_cost.resolve_price("gemini-4-neon-high", table)
         c_neon = agy_cost.compute_turn_cost(100_000, 300_000, 10_000, p_neon)
         self.assertAlmostEqual(c_neon, (0.1 * 3.0 + 0.3 * 0.15 + 0.01 * 15.0), places=6)
+
+        # Gemini Helium is flat even above 200k and resolves tiered subagent suffixes
+        p_helium = agy_cost.resolve_price("gemini-helium-tiered-xhigh", table)
+        self.assertIsNotNone(p_helium)
+        c_helium = agy_cost.compute_turn_cost(100_000, 300_000, 10_000, p_helium)
+        self.assertAlmostEqual(c_helium, (0.1 * 1.5 + 0.3 * 0.075 + 0.01 * 7.5), places=6)
 
         # Gemini 3.1 Pro triggers >200k tier
         p_31 = agy_cost.resolve_price("gemini-3.1-pro-preview", table)
